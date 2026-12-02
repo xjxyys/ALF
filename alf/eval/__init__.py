@@ -1,1 +1,1 @@
-"""The paper's two readouts: held-out loss and bits per byte, and accuracy on the downstream suite."""
+"""The paper's evaluation readouts: held-out loss, teacher-forced downstream accuracy, and single-pass greedy generation."""

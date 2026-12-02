@@ -30,9 +30,11 @@ deeper layers from the previous one.
   <img src="assets/teaser.png" alt="Each sublayer reads the previous position from its own depth upward and mixes the result with the current stream, while the projected top state enters the embedding sum; domain-balanced downstream accuracy on seventeen tasks." width="900">
 </p>
 
-- **Consistent gains across scales and backbones.** ALF lowers held-out loss by 0.024 / 0.023 / 0.022 nats over the
-  standard residual across the three model sizes, beats FBT on both backbones under the same schedule, and lifts
-  domain-balanced accuracy over seventeen downstream tasks on MoE-4.0B from 45.1% to 47.0%.
+- **Consistent gains across scales, backbones, and real generation.** ALF lowers held-out loss by 0.024 / 0.023 / 0.022
+  nats over the standard residual across the three model sizes, beats FBT on both backbones under the same schedule,
+  lifts teacher-forced accuracy over seventeen downstream benchmarks on MoE-4.0B from 45.1% to 47.0%, and improves true
+  single-pass greedy autoregressive generation across all 13 completion benchmarks (37.45% → 39.73% EM under 2-pass
+  Fused prefill, 13/13 task wins; 38.01% under 1-pass Soft prefill).
 - **Cheap at decoding time.** Training unrolls the cross-position recurrence into parallel passes; decoding still runs
   a single pass per token, for 1.1% more per-token FLOPs. The standard model needs 1.38x the training tokens to reach
   ALF's loss.
@@ -68,7 +70,7 @@ alf/trainer.py   training entry: Marin's trainer with the model swapped, branchi
 alf/kinds.py     the models of the paper, as the arguments that rebuild them
 alf/rungs.py     the three rungs of the scaling ladder and their schedules
 alf/marin/       the Marin glue: recipe, runtime shims, the gradient-accumulation train step
-alf/eval/        the two readouts: held-out loss and downstream accuracy
+alf/eval/        the three readouts: held-out loss, downstream accuracy, and single-pass greedy generation
 alf/bench/       the downstream suite: building its bundle and the pre-registered readout
 alf/vendor/      third-party code carried here, each file with its provenance (see NOTICE)
 scripts/         one entry point per task; `--help` on each
@@ -145,7 +147,7 @@ python scripts/train.py --run-name smoke --kind standard-alf --proj-rank 16 \
 
 ## Evaluate
 
-The paper's two readouts. Both take models as `<run>:<kind>`, resolve each run's newest complete checkpoint and skip a
+The paper's three readouts. All take models as `<run>:<kind>`, resolve each run's newest complete checkpoint and skip a
 model whose output is already there, so an interrupted run is resumed by repeating the command.
 
 **Held-out loss** is the main table: bits per byte and loss on the held-out sources, at each Jacobi pass count.
@@ -177,6 +179,23 @@ The readout reports the loss over all tasks, the accuracy over the tasks where a
 reference model alone, against its own earlier checkpoint and against chance), the paired differences with a bootstrap
 interval, and the same difference between two seeds of one model as a noise floor. With fewer models, pass fewer
 `--model` arguments.
+
+**Autoregressive generation** (Table 5, Appendix B.2) evaluates true single-pass greedy decoding across all 13
+completion benchmarks using exact KV caches, rolling short-convolution buffers, and previous-token feedback states
+(verified on shard 0 against uncached full-sequence references before scoring):
+
+```bash
+M=moe_4p0b_plain:standard,moe_4p0b_fbt:standard-fbt,moe_4p0b_nearest4:standard-nearest4,moe_4p0b_alf:standard-alf
+python scripts/eval_gen.py --models $M --shape d1024 --mode fused2 --gpus 8 --out-dir ${OUTPUT_ROOT}/gen_fused2
+python scripts/eval_gen.py --models $M --shape d1024 --mode soft   --gpus 8 --out-dir ${OUTPUT_ROOT}/gen_soft
+```
+
+| Model (MoE-4.0B) | Fused Know. | Fused RC | Fused Math | Fused Avg. EM | Fused Avg. F1 | Soft Avg. EM | Soft Avg. F1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Standard residual | 32.37 | 40.59 | 39.38 | 37.45 | 43.08 | 37.45 | 43.08 |
+| + FBT | 32.46 | 42.10 | 40.94 | 38.50 | 44.29 | 37.48 | 43.23 |
+| + Fixed nearest-4 | **33.12** | 43.06 | 41.87 | 39.35 | 45.09 | 37.54 | 43.24 |
+| **+ ALF** | 33.06 | **43.35** | **42.76** | **39.73** | **45.57** | **38.01** | **43.70** |
 
 Of the paper's Section 6, the train-inference gap, the source knockout and the depth maps are not in this repository;
 the decoding modes are reachable through `scripts/eval_bench.py --decode` and the fixed-window depth rule through the
